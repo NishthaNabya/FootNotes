@@ -65,6 +65,8 @@ def build() -> Path:
     macos.mkdir(parents=True)
     resources.mkdir(parents=True)
     shutil.copytree(BUILD / "dist" / "footnotes-runtime", resources / "footnotes-runtime")
+    # pyarrow (a LanceDB dependency) ships its test fixtures as package data.
+    shutil.rmtree(resources / "footnotes-runtime" / "_internal" / "pyarrow" / "tests", ignore_errors=True)
     shutil.copy2(ROOT / "assets" / "FootNotes.icns", resources / "FootNotes.icns")
     launcher = macos / "FootNotes"
     launcher.write_text('#!/bin/sh\nHERE="$(cd "$(dirname "$0")/../Resources/footnotes-runtime" && pwd)"\nexec "$HERE/footnotes-runtime" start\n', encoding="utf-8")

@@ -30,6 +30,17 @@ are the next step.
 | LanceDB, rank fusion (RRF) | none | 0.821 | 0.893 | 0.25 |
 | LanceDB, rank fusion (RRF) | spaCy vectors | 0.744 | 0.858 | 0.00 |
 
+With Ollama `embeddinggemma` on an M-series Mac:
+
+| Backend | Meaning weight / min similarity | recall@1 | MRR | quiet |
+|---|---|---|---|---|
+| current (in-memory) | — | 0.974 | 0.987 | 1.00 |
+| LanceDB | 0.5 / none (old default) | 0.974 | 0.987 | 0.25 |
+| LanceDB | 1.0 / 0.25 (default) | 1.000 | 1.000 | 1.00 |
+
+The defaults were tuned on these same queries (only 4 are `no_answer`), so
+expect lower numbers on a real vault. The floor depends on the embedding model.
+
 Search time through `GET /search` (`scale.py`, no AI):
 
 | Notes | Before (parse every file per search) | Basic search + parse cache | LanceDB index |
@@ -40,5 +51,5 @@ Search time through `GET /search` (`scale.py`, no AI):
 Takeaways: rank-only fusion lost to score-based fusion (a one-word hit in a
 short note was ranked "first" and beat a strong body match), so the index uses
 score fusion. Quality is roughly even with the old search on this corpus; the
-win is speed at scale. The quiet rate is worse and is the next thing to fix
-(a minimum score, or `FOOTNOTES_SEARCH_MIN_SIMILARITY` tuned with Ollama).
+win is speed at scale. Without AI the quiet rate is worse and is the next thing
+to fix (a minimum score).
