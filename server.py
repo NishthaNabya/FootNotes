@@ -337,6 +337,10 @@ def init_ingest_log():
     if "user_note" not in columns:
         logger.info("[DB] Migrating ingest_log: adding user_note")
         cursor.execute("ALTER TABLE ingest_log ADD COLUMN user_note TEXT")
+    if "payload_json" not in columns:
+        # Accepted payload, kept until its Markdown is written so a restart can resume it.
+        logger.info("[DB] Migrating ingest_log: adding payload_json")
+        cursor.execute("ALTER TABLE ingest_log ADD COLUMN payload_json TEXT")
 
     cursor.execute(
         "CREATE INDEX IF NOT EXISTS idx_normalized_url ON ingest_log(normalized_url)"
@@ -372,26 +376,80 @@ def log_ingest_entry(
     entry_type: str,
     status: str,
     retries: int = 0,
+    payload: Optional["IngestPayload"] = None,
 ):
-    """Insert or update an ingest log entry."""
+    """Insert or update an ingest log entry. The payload is kept only while in flight."""
     conn = sqlite3.connect(str(INGEST_LOG_DB))
     cursor = conn.cursor()
     now = datetime.now(timezone.utc).isoformat()
+    payload_json = payload.model_dump_json() if payload is not None else None
+    in_flight = status in IN_FLIGHT_STATUSES
     cursor.execute(
         """
         INSERT INTO ingest_log
-            (id, source_url, normalized_url, type, status, retries, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            (id, source_url, normalized_url, type, status, retries, payload_json,
+             created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             type = excluded.type,
             status = excluded.status,
             retries = excluded.retries,
+            payload_json = CASE
+                WHEN ? THEN COALESCE(excluded.payload_json, ingest_log.payload_json)
+                ELSE NULL
+            END,
             updated_at = excluded.updated_at
         """,
-        (entry_id, source_url, normalize_url(source_url), entry_type, status, retries, now, now),
+        (
+            entry_id, source_url, normalize_url(source_url), entry_type, status,
+            retries, payload_json if in_flight else None, now, now, in_flight,
+        ),
     )
     conn.commit()
     conn.close()
+
+
+# Accepted, Markdown not written yet.
+IN_FLIGHT_STATUSES = ("queued", "processing", "retrying")
+
+
+def recover_unfinished_captures(queue: asyncio.Queue) -> dict:
+    """Resume captures interrupted by a restart.
+
+    Already written: take the file's status. Has a payload: requeue.
+    No payload (pre-migration): mark abandoned so the URL can be saved again.
+    """
+    conn = sqlite3.connect(str(INGEST_LOG_DB))
+    rows = conn.execute(
+        f"SELECT id, source_url, type, retries, payload_json FROM ingest_log "
+        f"WHERE status IN ({','.join('?' * len(IN_FLIGHT_STATUSES))}) "
+        f"ORDER BY created_at",
+        IN_FLIGHT_STATUSES,
+    ).fetchall()
+    conn.close()
+    result = {"requeued": 0, "already_written": 0, "abandoned": 0}
+    if not rows:
+        return result
+
+    written = {entry["id"]: entry for entry in load_vault_entries()}
+    for entry_id, source_url, entry_type, retries, payload_json in rows:
+        if entry_id in written:
+            status = written[entry_id].get("status") or "ingested"
+            log_ingest_entry(entry_id, source_url, entry_type, status, retries or 0)
+            result["already_written"] += 1
+        elif payload_json:
+            payload = IngestPayload.model_validate_json(payload_json)
+            log_ingest_entry(entry_id, source_url, entry_type, "queued", retries or 0, payload)
+            queue.put_nowait((payload, entry_id))
+            result["requeued"] += 1
+        else:
+            log_ingest_entry(entry_id, source_url, entry_type, "abandoned", retries or 0)
+            result["abandoned"] += 1
+    logger.info(
+        "[Recovery] Unfinished captures: %(requeued)d requeued, "
+        "%(already_written)d already written, %(abandoned)d abandoned" % result
+    )
+    return result
 
 
 def find_existing_entry(url: str) -> Optional[tuple]:
@@ -2129,7 +2187,9 @@ async def background_worker():
             payload.type = detect_type(payload.source_url, payload.type)
 
             logger.info(f"[Worker] Processing: {payload.source_url} (id={entry_id})")
-            log_ingest_entry(entry_id, payload.source_url, payload.type, "processing")
+            log_ingest_entry(
+                entry_id, payload.source_url, payload.type, "processing", payload=payload
+            )
 
             for attempt in range(1, MAX_ATTEMPTS + 1):
                 try:
@@ -2147,7 +2207,8 @@ async def background_worker():
                     )
                     if attempt < MAX_ATTEMPTS:
                         log_ingest_entry(
-                            entry_id, payload.source_url, payload.type, "retrying", attempt
+                            entry_id, payload.source_url, payload.type, "retrying",
+                            attempt, payload,
                         )
                         await asyncio.sleep(RETRY_DELAY_SECONDS * attempt)
                         continue
@@ -2187,6 +2248,7 @@ async def lifespan(app: FastAPI):
     cancelled cleanly.
     """
     init_ingest_log()
+    recover_unfinished_captures(ingest_queue)
     provider_task = asyncio.create_task(verify_provider())
     worker_task = asyncio.create_task(background_worker())
     reconciliation_task = asyncio.create_task(embedding_reconciliation_worker())
@@ -2388,7 +2450,7 @@ async def ingest(payload: IngestPayload):
 
     entry_id = str(uuid.uuid4())
     payload.type = detect_type(payload.source_url, payload.type)
-    log_ingest_entry(entry_id, payload.source_url, payload.type, "queued")
+    log_ingest_entry(entry_id, payload.source_url, payload.type, "queued", payload=payload)
     await ingest_queue.put((payload, entry_id))
     logger.info(f"[API] Queued: {payload.source_url} (queue size: {ingest_queue.qsize()})")
     return {"status": "accepted", "entry_id": entry_id, "queue_size": ingest_queue.qsize()}
