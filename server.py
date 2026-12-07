@@ -30,6 +30,7 @@ from dotenv import load_dotenv
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+import search_index as search_backend
 from providers import (
     NoAIProvider,
     OllamaProvider,
@@ -188,6 +189,13 @@ def selected_provider_name(config: Optional[FootNotesConfig]) -> str:
 ACTIVE_PROVIDER_NAME = selected_provider_name(PRODUCT_CONFIG)
 intelligence_provider = build_intelligence_provider(ACTIVE_PROVIDER_NAME)
 embedding_provider = intelligence_provider
+
+# LanceDB index, opened at startup. Basic search is the fallback until it's ready.
+SEARCH_MODE = os.getenv("FOOTNOTES_SEARCH", "index").lower()  # "index" | "basic"
+_min_similarity = os.getenv("FOOTNOTES_SEARCH_MIN_SIMILARITY", "").strip()
+SEARCH_MIN_SIMILARITY = float(_min_similarity) if _min_similarity else None
+_search: "search_backend.SearchIndex" = search_backend.DisabledSearchIndex()
+_search_ready = False
 provider_health = {
     "provider": ACTIVE_PROVIDER_NAME,
     "runtime_available": False,
@@ -239,6 +247,23 @@ def configure_runtime(vault_path: Path, provider: str) -> None:
     }
     resurface_cache.clear()
     init_ingest_log()
+    configure_search_index()
+
+
+def configure_search_index(path: Optional[Path] = None, enabled: bool = True) -> None:
+    """Open the derived search index for the current vault (or switch it off)."""
+    global _search, _search_ready
+    _search_ready = False
+    if not enabled or SEARCH_MODE == "basic":
+        _search = search_backend.DisabledSearchIndex()
+        return
+    _search = search_backend.open_index(
+        path or VAULT_DIR / ".search", min_similarity=SEARCH_MIN_SIMILARITY
+    )
+
+
+def search_index() -> "search_backend.SearchIndex":
+    return _search
 
 
 # ──────────────────────────────────────────────
@@ -1041,13 +1066,49 @@ def parse_entry_file(path: Path) -> Optional[dict]:
     }
 
 
+# Parsed entries reused while (mtime_ns, size, inode) is unchanged. In-process
+# writers also call forget_parsed().
+_parsed_cache: dict[str, tuple[tuple[int, int, int], Optional[dict]]] = {}
+
+
+def _file_signature(path: Path) -> Optional[tuple[int, int, int]]:
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return (info.st_mtime_ns, info.st_size, info.st_ino)
+
+
+def forget_parsed(path: Path) -> None:
+    _parsed_cache.pop(str(path), None)
+
+
+def _copy_entry(entry: dict) -> dict:
+    copy = dict(entry)
+    copy["tags"] = list(entry.get("tags") or [])
+    copy["key_insights"] = list(entry.get("key_insights") or [])
+    return copy
+
+
 def load_vault_entries() -> list[dict]:
-    """Every valid entry across the vault."""
-    entries = []
+    """Every valid entry across the vault, as copies."""
+    entries, seen = [], set()
     for path in iter_entry_files():
-        parsed = parse_entry_file(path)
+        key = str(path)
+        seen.add(key)
+        signature = _file_signature(path)
+        cached = _parsed_cache.get(key)
+        if cached is not None and signature is not None and cached[0] == signature:
+            parsed = cached[1]
+        else:
+            parsed = parse_entry_file(path)
+            if signature is not None:
+                _parsed_cache[key] = (signature, parsed)
         if parsed:
-            entries.append(parsed)
+            entries.append(_copy_entry(parsed))
+    for stale in [key for key in _parsed_cache if key not in seen
+                  and key.startswith(str(VAULT_DIR))]:
+        _parsed_cache.pop(stale, None)
     return entries
 
 
@@ -1142,7 +1203,14 @@ def _save_embedding_state(
     resurface_cache.clear()
 
 
-async def ensure_entry_embedding(
+async def ensure_entry_embedding(entry: dict, force: bool = False) -> str:
+    """Ensure one memory has a current vector, then refresh its search entry."""
+    outcome = await _ensure_entry_embedding(entry, force=force)
+    await index_memory(entry)
+    return outcome
+
+
+async def _ensure_entry_embedding(
     entry: dict, force: bool = False, _superseded_attempts: int = 0
 ) -> str:
     """
@@ -1187,7 +1255,7 @@ async def ensure_entry_embedding(
             logger.info(f"[Embedding] Discarding superseded vector for {entry['id']}")
             if _superseded_attempts >= 2:
                 return "stale"
-            return await ensure_entry_embedding(
+            return await _ensure_entry_embedding(
                 current,
                 force=force,
                 _superseded_attempts=_superseded_attempts + 1,
@@ -1204,7 +1272,7 @@ async def ensure_entry_embedding(
             logger.info(f"[Embedding] Discarding superseded failure for {entry['id']}")
             if _superseded_attempts >= 2:
                 return "stale"
-            return await ensure_entry_embedding(
+            return await _ensure_entry_embedding(
                 current,
                 force=force,
                 _superseded_attempts=_superseded_attempts + 1,
@@ -1369,6 +1437,99 @@ async def embedding_reconciliation_worker() -> None:
 
 
 # ──────────────────────────────────────────────
+# Search index
+# ──────────────────────────────────────────────
+
+
+def _index_hash(entry: dict, has_vector: bool) -> str:
+    """Changes when the indexed text or vector presence changes."""
+    return f"{embedding_content_hash(entry)}:{'v' if has_vector else '-'}"
+
+
+def memory_doc(entry: dict, has_vector: bool) -> "search_backend.MemoryDoc":
+    return search_backend.MemoryDoc(
+        id=entry["id"],
+        title=entry.get("title", ""),
+        author=" ".join(p for p in (entry.get("author", ""), entry.get("author_handle", "")) if p),
+        note=entry.get("user_note", "") or "",
+        body=entry.get("content", "") or "",
+        tags=tuple(entry.get("tags") or ()),
+        summary=entry.get("summary") or "",
+        content_hash=_index_hash(entry, has_vector),
+    )
+
+
+async def index_memory(entry: dict) -> None:
+    """Upsert one memory. Never raises."""
+    if not _search.enabled:
+        return
+    try:
+        vector = load_current_embedding_vectors([entry]).get(entry["id"])
+        await asyncio.to_thread(_search.upsert, memory_doc(entry, bool(vector)), vector)
+    except Exception as exc:
+        logger.warning(f"[Search] Could not index {entry['id']}: {type(exc).__name__}: {exc}")
+
+
+_search_task: Optional[asyncio.Task] = None
+
+
+def start_search_reconcile() -> asyncio.Task:
+    """Reconcile the index in the background."""
+    global _search_task
+    _search_task = asyncio.create_task(reconcile_search_index())
+    return _search_task
+
+
+async def reconcile_search_index() -> dict:
+    """Sync the index with the vault."""
+    global _search_ready
+    if not _search.enabled:
+        return {}
+    try:
+        entries = load_vault_entries()
+        vectors = load_current_embedding_vectors(entries)
+        docs = [memory_doc(entry, entry["id"] in vectors) for entry in entries]
+        result = await asyncio.to_thread(
+            search_backend.reconcile, _search, docs, vectors.get
+        )
+        _search_ready = True
+        logger.info(
+            "[Search] Index ready: %(added)d added, %(updated)d updated, "
+            "%(removed)d removed" % result
+        )
+        return result
+    except Exception as exc:
+        logger.warning(f"[Search] Index rebuild failed; using basic search: {exc}")
+        return {}
+
+
+def _indexed_result(entry: dict, hit, query: str, query_tokens: list[str]) -> dict:
+    """Index hit in the same shape as basic search results."""
+    labels = {"note": "matches your note", "words": "matches the words",
+              "meaning": "similar in meaning"}
+    matched_terms = sorted(
+        set(query_tokens).intersection(
+            _search_tokens(" ".join([
+                entry.get("user_note", "") or "", entry.get("title", ""),
+                " ".join(entry.get("tags") or []), entry.get("content", ""),
+            ]))
+        )
+    )
+    result = dict(entry)
+    result["excerpt"] = search_backend.best_passage(entry.get("content", ""), query) \
+        or useful_excerpt(entry, query_tokens)
+    result["relevance"] = {
+        "score": hit.score,
+        "lexical": 1.0 if {"note", "words"} & set(hit.matched) else 0.0,
+        "semantic": hit.similarity,
+        "matched_terms": matched_terms,
+        "reasons": [labels[name] for name in hit.matched],
+        "engine": "index",
+    }
+    return result
+
+
+# ──────────────────────────────────────────────
 # Hybrid Recall
 # ──────────────────────────────────────────────
 
@@ -1473,8 +1634,21 @@ async def hybrid_recall(entries: list[dict], query: str) -> list[dict]:
                 f"{type(exc).__name__}: {str(exc)[:160]}"
             )
 
-    vectors = load_embedding_vectors({entry["id"] for entry in entries}) if query_vector else {}
     query_tokens = _search_tokens(query)
+    if _search.enabled and _search_ready:
+        try:
+            by_id = {entry["id"]: entry for entry in entries}
+            hits = await asyncio.to_thread(
+                _search.search, query, query_vector, max(len(by_id), 1)
+            )
+            return [
+                _indexed_result(by_id[hit.memory_id], hit, query, query_tokens)
+                for hit in hits if hit.memory_id in by_id
+            ]
+        except Exception as exc:
+            logger.warning(f"[Search] Index search failed; using basic search: {exc}")
+
+    vectors = load_embedding_vectors({entry["id"] for entry in entries}) if query_vector else {}
     ranked = []
     for entry in entries:
         lexical, reasons, matched_tokens = lexical_relevance(entry, query)
@@ -1891,6 +2065,7 @@ def rebuild_related_links() -> int:
 
         if new_text != text:
             path.write_text(new_text, encoding="utf-8")
+            forget_parsed(path)
             changed += 1
 
     return changed
@@ -1928,8 +2103,10 @@ async def write_entry_file(
             related=related,
         )
         path = entry_path(payload, entry_id)
+        forget_parsed(path)
         async with aiofiles.open(str(path), mode="w", encoding="utf-8") as f:
             await f.write(text)
+        forget_parsed(path)
     return path
 
 
@@ -1997,6 +2174,7 @@ async def persist_user_note_to_markdown(
         temporary = target.with_name(f".{target.name}.footnotes-note.tmp")
         temporary.write_text(updated, encoding="utf-8")
         os.replace(temporary, target)
+        forget_parsed(target)
         return parse_entry_file(target)
 
 
@@ -2249,6 +2427,8 @@ async def lifespan(app: FastAPI):
     """
     init_ingest_log()
     recover_unfinished_captures(ingest_queue)
+    configure_search_index()
+    search_task = start_search_reconcile()
     provider_task = asyncio.create_task(verify_provider())
     worker_task = asyncio.create_task(background_worker())
     reconciliation_task = asyncio.create_task(embedding_reconciliation_worker())
@@ -2256,9 +2436,9 @@ async def lifespan(app: FastAPI):
 
     yield
 
-    for task in (worker_task, reconciliation_task, provider_task):
+    for task in (worker_task, reconciliation_task, provider_task, search_task):
         task.cancel()
-    for task in (worker_task, reconciliation_task, provider_task):
+    for task in (worker_task, reconciliation_task, provider_task, search_task):
         try:
             await task
         except asyncio.CancelledError:
@@ -2384,6 +2564,7 @@ async def save_setup(update: SetupUpdate, request: Request):
     save_config(config)
     configure_runtime(config.resolved_vault_path, config.provider)
     await verify_provider()
+    start_search_reconcile()
     return {
         "status": "saved",
         "provider_available": bool(provider_health.get("runtime_available")),

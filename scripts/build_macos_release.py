@@ -47,6 +47,7 @@ def build() -> Path:
             "--add-data", f"{ROOT / 'onboarding'}:onboarding",
             "--add-data", f"{ROOT / 'extension' / 'fonts'}:fonts",
             "--collect-all", "trafilatura",
+            "--collect-all", "lancedb", "--collect-all", "lance",
             "--hidden-import", "uvicorn.logging", "--hidden-import", "uvicorn.loops.auto",
             "--hidden-import", "uvicorn.protocols.http.auto",
             "--hidden-import", "uvicorn.protocols.websockets.auto",

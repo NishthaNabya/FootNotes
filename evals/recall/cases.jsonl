@@ -1,0 +1,43 @@
+{"query": "byte pair encoding", "gold": "c03", "style": "keyword"}
+{"query": "Karpathy tokenizer video", "gold": "c03", "style": "keyword"}
+{"query": "why do language models struggle with spelling", "gold": "c03", "style": "vague"}
+{"query": "thing to rewatch before my interview", "gold": "c03", "style": "note"}
+{"query": "weekly nights building tools with nonprofits", "gold": "c04", "style": "vague"}
+{"query": "that opportunity where I could help people in my field", "gold": "c04", "style": "note"}
+{"query": "technology that doesn't demand your attention", "gold": "c02", "style": "vague"}
+{"query": "tea kettle example", "gold": "c02", "style": "keyword"}
+{"query": "many cheap experiments instead of one big company", "gold": "c01", "style": "vague"}
+{"query": "how to think about my side projects", "gold": "c01", "style": "note"}
+{"query": "adding context to chunks before indexing", "gold": "c06", "style": "vague"}
+{"query": "idea to improve footnotes search", "gold": "c06", "style": "note"}
+{"query": "recruit users by hand one at a time", "gold": "c07", "style": "vague"}
+{"query": "Airbnb door to door", "gold": "c07", "style": "keyword"}
+{"query": "facts that expire instead of being overwritten", "gold": "c08", "style": "vague"}
+{"query": "knowing when something I saved is no longer true", "gold": "c08", "style": "note"}
+{"query": "bread recipe with a starter", "gold": "c09", "style": "vague"}
+{"query": "dutch oven", "gold": "c09", "style": "keyword"}
+{"query": "stop charging customers twice when requests retry", "gold": "c10", "style": "vague"}
+{"query": "idempotency key", "gold": "c10", "style": "keyword"}
+{"query": "simple stack on one server makes millions", "gold": "c11", "style": "vague"}
+{"query": "keeping your own copy of data and syncing later", "gold": "c12", "style": "vague"}
+{"query": "CRDT", "gold": "c12", "style": "keyword"}
+{"query": "what to show when a list has nothing in it", "gold": "c14", "style": "vague"}
+{"query": "recall page with no results", "gold": "c14", "style": "note"}
+{"query": "memory safety without garbage collection", "gold": "c15", "style": "vague"}
+{"query": "share what you learn so people remember you", "gold": "c17", "style": "vague"}
+{"query": "why post my breakdowns", "gold": "c17", "style": "note"}
+{"query": "merging keyword and vector rankings", "gold": "c18", "style": "vague"}
+{"query": "knowledge nobody can train you for", "gold": "c19", "style": "vague"}
+{"query": "morning sunlight and sleep", "gold": "c21", "style": "vague"}
+{"query": "bugs happen for a logical reason", "gold": "c22", "style": "vague"}
+{"query": "forget that the code exists", "gold": "c23", "style": "vague"}
+{"query": "benchmark of messy scanned documents", "gold": "c24", "style": "vague"}
+{"query": "company that moved off AWS", "gold": "c25", "style": "vague"}
+{"query": "secret stairs uptown for a photo walk", "gold": "c26", "style": "note"}
+{"query": "wiring implementations together in one place so tests use fakes", "gold": "c28", "style": "vague"}
+{"query": "forty hour weeks and fewer meetings", "gold": "c29", "style": "vague"}
+{"query": "queue writes while offline and replay them", "gold": "c30", "style": "vague"}
+{"query": "kubernetes cluster autoscaling settings", "gold": null, "style": "no_answer"}
+{"query": "best pizza in Chicago", "gold": null, "style": "no_answer"}
+{"query": "tax deadline for quarterly estimates", "gold": null, "style": "no_answer"}
+{"query": "knitting pattern for a scarf", "gold": null, "style": "no_answer"}
