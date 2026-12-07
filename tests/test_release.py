@@ -22,6 +22,7 @@ class FakeRequest:
 
 class ReleaseConfigurationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        server._search_task = None  # may belong to an earlier test's event loop
         self.tempdir = tempfile.TemporaryDirectory()
         self.root = Path(self.tempdir.name)
         self.env = patch.dict(os.environ, {

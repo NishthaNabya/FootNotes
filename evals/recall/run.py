@@ -45,14 +45,16 @@ class SpacyEmbedder:
         return self._vec(text)
 
 
-def make_embedder(kind: str):
+async def make_embedder(kind: str):
     if kind == "none":
         return server.NoAIProvider()
     if kind == "spacy":
         return SpacyEmbedder()
     if kind == "ollama":
         provider = server.build_intelligence_provider("ollama")
-        asyncio.get_event_loop().run_until_complete(provider.check_health())
+        health = await provider.check_health()
+        if not provider.available:
+            raise SystemExit(f"Ollama is not ready: {health}")
         return provider
     raise SystemExit(f"unknown embedder {kind}")
 
@@ -95,7 +97,7 @@ async def run(backend: str, embedder: str, corpus_path: Path, cases_path: Path) 
         root = Path(tmp)
         server.VAULT_DIR = root
         server.INGEST_LOG_DB = root / "ingest.log"
-        server.embedding_provider = make_embedder(embedder)
+        server.embedding_provider = await make_embedder(embedder)
         server.configure_search_index(root / "search", enabled=(backend == "lance"))
         server.init_ingest_log()
         await build_vault(corpus)

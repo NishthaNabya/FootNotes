@@ -25,9 +25,9 @@ logger = logging.getLogger("footnotes.search")
 FUSION = "scores"
 RRF_K = 60
 BM25_HALF = 4.0  # BM25 score that counts as a half-strength match
-# Tune meaning with `evals/recall/run.py --embedder ollama`.
+# Tuned for embeddinggemma with `evals/recall/run.py --embedder ollama`.
 WEIGHTS = {"note": 1.5, "words": 1.0,
-           "meaning": float(os.getenv("FOOTNOTES_SEARCH_MEANING_WEIGHT", "0.5"))}
+           "meaning": float(os.getenv("FOOTNOTES_SEARCH_MEANING_WEIGHT", "1.0"))}
 CANDIDATES = 50
 PASSAGE_WORDS = 60
 

@@ -192,7 +192,8 @@ embedding_provider = intelligence_provider
 
 # LanceDB index, opened at startup. Basic search is the fallback until it's ready.
 SEARCH_MODE = os.getenv("FOOTNOTES_SEARCH", "index").lower()  # "index" | "basic"
-_min_similarity = os.getenv("FOOTNOTES_SEARCH_MIN_SIMILARITY", "").strip()
+# 0.25 is tuned for embeddinggemma; set the variable to "" for no floor.
+_min_similarity = os.getenv("FOOTNOTES_SEARCH_MIN_SIMILARITY", "0.25").strip()
 SEARCH_MIN_SIMILARITY = float(_min_similarity) if _min_similarity else None
 _search: "search_backend.SearchIndex" = search_backend.DisabledSearchIndex()
 _search_ready = False
