@@ -33,3 +33,6 @@ get-shit-done/
 *.zip
 *.bundle
 *.log
+
+# Benchmark outputs
+evals/recall/results/

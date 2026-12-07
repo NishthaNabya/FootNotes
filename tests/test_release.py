@@ -33,11 +33,13 @@ class ReleaseConfigurationTests(unittest.IsolatedAsyncioTestCase):
             name: getattr(server, name) for name in (
                 "VAULT_DIR", "INGEST_LOG_DB", "VIDEOS_DIR", "LEGACY_BOOKMARKS_FILE",
                 "LEGACY_TRANSCRIPTS_FILE", "embedding_provider", "intelligence_provider",
-                "provider_health", "ACTIVE_PROVIDER_NAME",
+                "provider_health", "ACTIVE_PROVIDER_NAME", "_search", "_search_ready",
             )
         }
 
     async def asyncTearDown(self):
+        if server._search_task is not None:
+            await asyncio.gather(server._search_task, return_exceptions=True)
         for name, value in self.originals.items():
             setattr(server, name, value)
         self.env.stop()
